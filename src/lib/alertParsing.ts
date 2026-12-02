@@ -1,12 +1,41 @@
 import type { WeatherAlert } from '../types';
+import { alertZoneUrls } from './alertZones';
+
+// Only request the convective/flood/marine events the app actually styles and
+// filters on. Without this the API returns every active alert in the US
+// (winter, heat, air quality, marine forecasts…) — routinely hundreds of
+// features and several MB per poll.
+const ALERT_EVENTS = [
+  'Tornado Warning',
+  'Tornado Watch',
+  'Severe Thunderstorm Warning',
+  'Severe Thunderstorm Watch',
+  'Flash Flood Warning',
+  'Flood Watch',
+  'Special Marine Warning',
+  'Extreme Wind Warning',
+];
+const NWS_ALERTS_URL =
+  'https://api.weather.gov/alerts/active?status=actual' +
+  `&event=${encodeURIComponent(ALERT_EVENTS.join(','))}`;
+const USER_AGENT = 'nimbus-weather-radar/1.0 (jasjordan@proton.me)';
+
+export async function fetchActiveAlerts(signal: AbortSignal): Promise<WeatherAlert[]> {
+  const response = await fetch(NWS_ALERTS_URL, {
+    headers: { 'User-Agent': USER_AGENT, Accept: 'application/geo+json' },
+    signal,
+  });
+  if (!response.ok) throw new Error(`NWS alerts ${response.status}`);
+  return parseNWSAlerts(await response.json());
+}
 
 export function parseNWSAlerts(data: any): WeatherAlert[] {
-  if (!Array.isArray(data?.features)) return [];
+  if (!Array.isArray(data?.features)) throw new Error('Invalid NWS alert response');
 
   return data.features
     .map((f: any): WeatherAlert | null => {
       const p = f.properties;
-      if (!p) return null;
+      if (!p || p.messageType === 'Cancel') return null;
 
       let polygon: WeatherAlert['polygon'] = null;
       const geom = f.geometry;
@@ -19,6 +48,8 @@ export function parseNWSAlerts(data: any): WeatherAlert[] {
         event: p.event ?? 'Unknown',
         severity: normalizeSeverity(p.severity),
         polygon,
+        affectedZones: alertZoneUrls(p.affectedZones, p.geocode?.UGC),
+        areaDescription: p.areaDesc ?? '',
         issued: new Date(p.sent ?? p.effective ?? Date.now()),
         expires: new Date(p.expires ?? p.ends ?? Date.now() + 3600000),
         headline: p.headline ?? p.event ?? '',

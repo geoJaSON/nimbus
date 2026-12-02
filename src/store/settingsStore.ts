@@ -9,6 +9,7 @@ interface SettingsState {
   loopDepth: number;
   theme: ThemeKey;
   fontSize: FontSizeKey;
+  showRangeRings: boolean;
   noiseFloorDbz: number; // hide reflectivity below this dBZ; 0 = off
 
   setHomeLocation: (loc: { lat: number; lon: number } | null) => void;
@@ -16,6 +17,7 @@ interface SettingsState {
   setLoopDepth: (depth: number) => void;
   setTheme: (theme: ThemeKey) => void;
   setFontSize: (size: FontSizeKey) => void;
+  toggleRangeRings: () => void;
   setNoiseFloorDbz: (dbz: number) => void;
 }
 
@@ -28,12 +30,14 @@ export const useSettingsStore = create<SettingsState>()(
       theme: 'GREEN',
       fontSize: 'M',
       noiseFloorDbz: 0,
+      showRangeRings: false,
 
       setHomeLocation: (loc) => set({ homeLocation: loc }),
       setColorTable: (table) => set({ colorTable: table }),
       setLoopDepth: (depth) => set({ loopDepth: depth }),
       setTheme: (theme) => set({ theme }),
       setFontSize: (size) => set({ fontSize: size }),
+      toggleRangeRings: () => set((s) => ({ showRangeRings: !s.showRangeRings })),
       setNoiseFloorDbz: (dbz) => set({ noiseFloorDbz: dbz }),
     }),
     { name: 'nimbus-settings' }

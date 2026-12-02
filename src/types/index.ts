@@ -28,6 +28,8 @@ export interface WeatherAlert {
   event: string;
   severity: 'Extreme' | 'Severe' | 'Moderate' | 'Minor' | 'Unknown';
   polygon: GeoJSON.Polygon | GeoJSON.MultiPolygon | null;
+  affectedZones: string[];
+  areaDescription: string;
   issued: Date;
   expires: Date;
   headline: string;
@@ -70,8 +72,7 @@ export interface StormCell {
   valid: Date;
 }
 
-// mPING crowdsourced precipitation report (via OU/NSSL mPING2 project,
-// re-served by Iowa State IEM in GeoJSON).
+// mPING crowdsourced precipitation report from OU/NSSL.
 export type MpingCategory =
   | 'RAIN'
   | 'SNOW'
@@ -94,16 +95,15 @@ export interface MpingReport {
 export interface MesoscaleDiscussion {
   productNum: number;
   year: number;
-  issued: Date;
-  expires: Date;
+  issued: Date | null;
+  expires: Date | null;
   concerning: string;
   watchConfidence: number | null;  // 0-100
   mostProbTornado: string | null;
   mostProbHail: string | null;
   mostProbGust: string | null;
   spcUrl: string;
-  productId: string;       // for fetching raw text
-  polygon: GeoJSON.Polygon | null;
+  polygon: GeoJSON.Polygon | GeoJSON.MultiPolygon;
 }
 
 export type ColorTableKey = 'NWS_REF' | 'NWS_REF_HI' | 'PHOSPHOR_GREEN' | 'VELOCITY' | 'RADARSCOPE';

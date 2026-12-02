@@ -1,65 +1,32 @@
+import { invoke } from '@tauri-apps/api/core';
 import type { MpingReport, MpingCategory } from '../types';
 
-// OU/NSSL serves the live mPING report feed as GeoJSON. Returns the recent
-// (~1h) global set; we filter to the active radar's range below.
-// The v2 API requires a (free, research-use) API key from OU. Set
-// VITE_MPING_TOKEN in .env and the feed + map toggle light up automatically.
-const MPING_URL = 'https://mping.ou.edu/mping/api/v2/reports.geojson';
-const MPING_TOKEN: string | undefined = import.meta.env.VITE_MPING_TOKEN;
+interface MpingRecord {
+  id: number;
+  obtime: string;
+  geom?: { type: string; coordinates: [number, number] };
+  category: string;
+  description: string;
+}
 
-export const MPING_ENABLED = Boolean(MPING_TOKEN);
-
-export async function fetchMpingReports(signal?: AbortSignal): Promise<MpingReport[]> {
-  if (!MPING_TOKEN) return [];
-  const res = await fetch(MPING_URL, {
-    signal,
-    headers: { Authorization: `Token ${MPING_TOKEN}` },
+export async function fetchMpingReports(station: { lat: number; lon: number }): Promise<MpingReport[]> {
+  const rows = await invoke<MpingRecord[]>('fetch_mping_reports', { lat: station.lat, lon: station.lon });
+  return rows.flatMap((row) => {
+    if (row.geom?.type !== 'Point' || !Array.isArray(row.geom.coordinates)) return [];
+    const [lon, lat] = row.geom.coordinates;
+    const time = new Date(row.obtime);
+    if (!Number.isFinite(lon) || !Number.isFinite(lat) || !Number.isFinite(time.getTime())) return [];
+    const description = String(row.description ?? row.category ?? 'Report');
+    const detected = classifyMping(description);
+    return [{
+      id: String(row.id), lat, lon, time, description,
+      category: detected === 'OTHER' ? classifyMping(String(row.category ?? '')) : detected,
+    }];
   });
-  if (!res.ok) return [];
-  const data = await res.json();
-  const features: any[] = data.features ?? [];
-
-  return features
-    .filter((f) => f.geometry?.coordinates?.length === 2 && f.properties)
-    .map((f): MpingReport => {
-      const p = f.properties;
-      const description = String(p.description ?? p.category ?? 'Report');
-      return {
-        id: String(p.id ?? f.id ?? `${p.obtime}-${f.geometry.coordinates.join(',')}`),
-        lat: f.geometry.coordinates[1],
-        lon: f.geometry.coordinates[0],
-        time: new Date(p.obtime ?? p.obs_datetime ?? p.valid ?? Date.now()),
-        category: classifyMping(description, p.category),
-        description,
-      };
-    });
 }
 
-// Restrict mPING reports to within ~250 nautical miles of the active radar
-// to match the LSR/SCIT visual scope. ~463 km radius.
-const STATION_RADIUS_KM = 460;
-
-export function filterMpingForStation(
-  reports: MpingReport[],
-  station: { lat: number; lon: number } | undefined,
-): MpingReport[] {
-  if (!station) return [];
-  return reports.filter((r) => haversineKm(r.lat, r.lon, station.lat, station.lon) <= STATION_RADIUS_KM);
-}
-
-function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const R = 6371;
-  const toRad = (d: number) => (d * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(a));
-}
-
-function classifyMping(description: string, category?: string): MpingCategory {
-  const d = `${description} ${category ?? ''}`.toLowerCase();
+function classifyMping(description: string): MpingCategory {
+  const d = description.toLowerCase();
   if (d.includes('tornado') || d.includes('funnel')) return 'TORNADO';
   if (d.includes('hail')) return 'HAIL';
   if (d.includes('wind damage') || d.includes('downburst') || d.includes('gust')) return 'WIND';

@@ -1,26 +1,23 @@
 import { useEffect } from 'react';
-import { useMcdStore } from '../store/mcdStore';
 import { fetchActiveMcds } from '../lib/mcdParsing';
-
-const REFRESH_MS = 5 * 60 * 1000;
+import { pollWeatherFeed } from '../lib/weatherFeed';
+import { useMcdStore } from '../store/mcdStore';
 
 export function useMcdData() {
-  const setMcds = useMcdStore((s) => s.setMcds);
+  const mcds = useMcdStore((s) => s.mcds);
+  useEffect(() => {
+    const deadlines = mcds.flatMap((mcd) => mcd.expires ? [mcd.expires.getTime()] : []);
+    if (!deadlines.length) return;
+    const timer = setTimeout(() => {
+      useMcdStore.setState((s) => ({
+        mcds: s.mcds.filter((mcd) => !mcd.expires || mcd.expires.getTime() > Date.now()),
+      }));
+    }, Math.max(0, Math.min(...deadlines) - Date.now()));
+    return () => clearTimeout(timer);
+  }, [mcds]);
 
   useEffect(() => {
-    const controller = new AbortController();
-
-    async function load() {
-      try {
-        const mcds = await fetchActiveMcds(controller.signal);
-        setMcds(mcds, new Date());
-      } catch (err: any) {
-        if (err?.name !== 'AbortError') console.warn('MCD fetch failed', err);
-      }
-    }
-
-    load();
-    const id = setInterval(load, REFRESH_MS);
-    return () => { controller.abort(); clearInterval(id); };
+    const { setMcds, markFailed } = useMcdStore.getState();
+    return pollWeatherFeed(5 * 60_000, fetchActiveMcds, setMcds, markFailed);
   }, []);
 }

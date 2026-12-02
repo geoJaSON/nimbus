@@ -3,6 +3,7 @@ import { useScitStore } from '../../store/scitStore';
 import { useUIStore } from '../../store/uiStore';
 import { dbzColor, isCellSevere } from '../../lib/scitData';
 import { TerminalPanel } from '../shared/TerminalPanel';
+import { FeedFailureNotice } from '../shared/FeedFailureNotice';
 import type { StormCell } from '../../types';
 
 interface SCITPanelProps {
@@ -16,6 +17,7 @@ const FILTERS: CellFilter[] = ['ALL', 'SEVERE', 'TVS', 'MESO', 'HAIL'];
 export function SCITPanel({ onClose }: SCITPanelProps) {
   const cells = useScitStore((s) => s.cells);
   const fetchedAt = useScitStore((s) => s.fetchedAt);
+  const failed = useScitStore((s) => s.failed);
   const selectedCellId = useScitStore((s) => s.selectedCellId);
   const selectCell = useScitStore((s) => s.selectCell);
   const focusMap = useUIStore((s) => s.focusMap);
@@ -30,9 +32,10 @@ export function SCITPanel({ onClose }: SCITPanelProps) {
 
   return (
     <TerminalPanel title={`SCIT (${cells.length})`} onClose={onClose} width="w-80">
+      {failed && <FeedFailureNotice lastSuccess={fetchedAt} />}
       {selected ? (
         <CellDetail cell={selected} onBack={() => selectCell(null)} />
-      ) : (
+      ) : (!failed || cells.length > 0) && (
         <CellList
           cells={cells}
           filter={filter}
@@ -135,7 +138,7 @@ function CellRow({ cell, onSelect }: { cell: StormCell; onSelect: (c: StormCell)
         {cell.posh > 0 && <span className="text-amber">POSH {cell.posh}%</span>}
         {cell.tvs !== 'NONE' && <span className="text-warn-tornado font-bold">TVS</span>}
         {cell.meso !== 'NONE' && <span className="text-warn-svr font-bold">MESO</span>}
-        <span className="ml-auto tabular-nums">{cell.motionDir}°/{cell.motionSpeed}kt</span>
+        <span className="ml-auto tabular-nums">{cell.motionSpeed > 0 && `TO ${cell.motionDir}° / ${cell.motionSpeed}kt`}</span>
       </div>
     </button>
   );
@@ -162,7 +165,7 @@ function CellDetail({ cell, onBack }: { cell: StormCell; onBack: () => void }) {
         <div>MAX dBZ: <span className="text-phosphor tabular-nums">{cell.maxDbz}</span> @ <span className="text-phosphor tabular-nums">{cell.maxDbzHeight.toFixed(1)}K FT</span></div>
         <div>TOP: <span className="text-phosphor tabular-nums">{cell.top.toFixed(1)} K FT</span></div>
         <div>VIL: <span className="text-phosphor tabular-nums">{cell.vil}</span> kg/m²</div>
-        <div>MOTION: <span className="text-phosphor tabular-nums">{cell.motionDir}° @ {cell.motionSpeed} KT</span></div>
+        <div>MOTION: <span className="text-phosphor tabular-nums">{cell.motionSpeed > 0 ? `TO ${cell.motionDir}° @ ${cell.motionSpeed} KT` : "NO MOTION VECTOR"}</span></div>
         <div>POH: <span className="text-phosphor tabular-nums">{cell.poh}%</span> · POSH: <span className={cell.posh >= 50 ? 'text-amber tabular-nums' : 'text-phosphor tabular-nums'}>{cell.posh}%</span></div>
         {cell.maxHailSize > 0 && (
           <div>MAX HAIL: <span className="text-amber tabular-nums">{cell.maxHailSize.toFixed(2)}″</span></div>

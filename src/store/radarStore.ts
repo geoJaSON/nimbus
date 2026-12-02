@@ -13,6 +13,7 @@ interface RadarState {
   loopSpeed: number;
   scanTime: Date | null;
   isLoadingTiles: boolean;
+  scanTimesFailed: boolean;
 
   setStation: (station: RadarStation) => void;
   setProduct: (code: string) => void;
@@ -24,6 +25,7 @@ interface RadarState {
   setLoopSpeed: (speed: number) => void;
   setScanTime: (time: Date | null) => void;
   setLoadingTiles: (loading: boolean) => void;
+  setScanTimesFailed: (failed: boolean) => void;
   stepFrame: (delta: 1 | -1) => void;
 }
 
@@ -39,6 +41,7 @@ export const useRadarStore = create<RadarState>()(
   loopSpeed: 6,
   scanTime: null,
   isLoadingTiles: false,
+  scanTimesFailed: false,
 
   setStation: (station) => set({ station }),
   setProduct: (code) => set({ productCode: code }),
@@ -62,7 +65,7 @@ export const useRadarStore = create<RadarState>()(
       return;
     }
 
-    const wasAtLatest = oldFrames.length > 0 && oldIdx === oldFrames.length - 1;
+    const wasAtLatest = oldFrames.length === 0 || oldIdx === oldFrames.length - 1;
     if (wasAtLatest) {
       const newIdx = frames.length - 1;
       set({ loopFrames: frames, currentFrameIndex: newIdx, scanTime: frames[newIdx]?.timestamp ?? null });
@@ -87,6 +90,7 @@ export const useRadarStore = create<RadarState>()(
   setLoopSpeed: (speed) => set({ loopSpeed: speed }),
   setScanTime: (time) => set({ scanTime: time }),
   setLoadingTiles: (loading) => set({ isLoadingTiles: loading }),
+  setScanTimesFailed: (failed) => set({ scanTimesFailed: failed }),
 
   stepFrame: (delta) => {
     const { loopFrames, currentFrameIndex } = get();

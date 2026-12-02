@@ -5,6 +5,8 @@ import type { MesoscaleDiscussion } from '../types';
 interface McdState {
   mcds: MesoscaleDiscussion[];
   fetchedAt: Date | null;
+  failed: boolean;
+  markFailed: () => void;
   selectedMcdNum: number | null;
   showMcds: boolean;
 
@@ -18,10 +20,12 @@ export const useMcdStore = create<McdState>()(
     (set) => ({
       mcds: [],
       fetchedAt: null,
+      failed: false,
+      markFailed: () => set({ failed: true }),
       selectedMcdNum: null,
       showMcds: true,
 
-      setMcds: (mcds, at) => set({ mcds, fetchedAt: at }),
+      setMcds: (mcds, at) => set({ mcds, fetchedAt: at, failed: false }),
       selectMcd: (num) => set({ selectedMcdNum: num }),
       toggleMcds: () => set((s) => ({ showMcds: !s.showMcds })),
     }),

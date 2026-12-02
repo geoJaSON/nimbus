@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import maplibregl from 'maplibre-gl';
+import maplibregl, { type MapLayerMouseEvent } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { useRadarStore } from '../../store/radarStore';
 import { useAlertStore } from '../../store/alertStore';
@@ -9,12 +9,17 @@ import { useMcdStore } from '../../store/mcdStore';
 import { useMpingStore } from '../../store/mpingStore';
 import { useUIStore } from '../../store/uiStore';
 import { useSettingsStore } from '../../store/settingsStore';
-import { getProduct, buildWmsUrl } from '../../lib/radarProducts';
+import { getProduct, buildWmsUrl, buildLegendUrl } from '../../lib/radarProducts';
 import { ensureDbzFilterProtocol, filteredTileUrl } from '../../lib/radarFilter';
 import { alertColor, isWatch, isTornado, isSevere } from '../../lib/alertParsing';
 import { LSR_COLORS } from '../../lib/lsrParsing';
-import { MPING_COLORS, MPING_ENABLED } from '../../lib/mpingData';
+import { MPING_COLORS } from '../../lib/mpingData';
 import { dbzColor, cellRadius, projectPosition, isCellSevere } from '../../lib/scitData';
+import { RadarLegend } from './RadarLegend';
+import { RangeRingsToggle, RadarCursorReadout, useRadarMeasurementLayers } from './RadarMeasurements';
+import { InspectHomeButton } from '../PointInspector/PointInspectorPanel';
+import { usePointInspectorStore } from '../../store/pointInspectorStore';
+import { useLsrQuery } from '../../hooks/useLsrQuery';
 
 ensureDbzFilterProtocol();
 
@@ -22,6 +27,7 @@ const DARK_STYLE = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.
 
 const FALLBACK_STYLE: maplibregl.StyleSpecification = {
   version: 8,
+  name: 'Nimbus offline basemap',
   sources: {},
   layers: [{ id: 'background', type: 'background', paint: { 'background-color': '#060606' } }],
 };
@@ -42,8 +48,11 @@ const MOTION_PROJECT_MINUTES = 30;
 export function RadarMap() {
   const mapContainer = useRef<HTMLDivElement>(null);
   const map = useRef<maplibregl.Map | null>(null);
-  const [mapReady, setMapReady] = useState(false);
-  const [mapError, setMapError] = useState<string | null>(null);
+  const [styleVersion, setStyleVersion] = useState(0);
+  const mapReady = styleVersion > 0;
+  const [basemapOffline, setBasemapOffline] = useState(false);
+  const [radarTilesFailed, setRadarTilesFailed] = useState(false);
+  const failedRadarSources = useRef(new Set<string>());
   const [tornadoFlash, setTornadoFlash] = useState(true);
 
   // Layer ids in frame order (for opacity sync) + the set of frame keys
@@ -61,7 +70,7 @@ export function RadarMap() {
 
   const outlookFeatures = useSpcStore((s) => s.outlookFeatures);
   const showOutlook = useSpcStore((s) => s.showOutlook);
-  const lsrs = useSpcStore((s) => s.lsrs);
+  const { visibleReports: lsrs } = useLsrQuery();
   const showLsrs = useSpcStore((s) => s.showLsrs);
   const toggleOutlook = useSpcStore((s) => s.toggleOutlook);
   const toggleLsrs = useSpcStore((s) => s.toggleLsrs);
@@ -80,6 +89,7 @@ export function RadarMap() {
   const selectMcd = useMcdStore((s) => s.selectMcd);
 
   const mpingReports = useMpingStore((s) => s.reports);
+  const mpingEnabled = useMpingStore((s) => s.enabled);
   const showMping = useMpingStore((s) => s.showReports);
   const toggleMping = useMpingStore((s) => s.toggleReports);
 
@@ -92,6 +102,11 @@ export function RadarMap() {
   const setScitPanelOpen = useUIStore((s) => s.setScitPanelOpen);
   const setMcdPanelOpen = useUIStore((s) => s.setMcdPanelOpen);
   const mapFocus = useUIStore((s) => s.mapFocus);
+  const inspecting = usePointInspectorStore((s) => s.open);
+  const inspectedPoint = usePointInspectorStore((s) => s.point);
+  const toggleInspector = usePointInspectorStore((s) => s.toggle);
+  const product = getProduct(productCode);
+  const legendUrl = buildLegendUrl(product, station?.id ?? 'KHGX');
 
   // ── Map init ──────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -105,33 +120,48 @@ export function RadarMap() {
       attributionControl: false,
     });
 
-    m.on('load', () => setMapReady(true));
-    m.on('error', () => {
-      if (!m.isStyleLoaded()) {
-        m.setStyle(FALLBACK_STYLE);
-        m.once('styledata', () => setMapReady(true));
-        setMapError('Basemap offline — radar tiles only');
+    let waitingForInitialStyle = true;
+    m.on('style.load', () => {
+      waitingForInitialStyle = false;
+      setBasemapOffline(m.getStyle()?.name === FALLBACK_STYLE.name);
+      setStyleVersion((version) => version + 1);
+    });
+    m.on('error', (event) => {
+      const sourceId = 'sourceId' in event ? event.sourceId : undefined;
+      if (typeof sourceId === 'string' && sourceId.startsWith('radar-src-')) {
+        failedRadarSources.current.add(sourceId);
+        setRadarTilesFailed(true);
+      } else if (waitingForInitialStyle && !sourceId && !m.getStyle()) {
+        waitingForInitialStyle = false;
+        m.setStyle(FALLBACK_STYLE, { diff: false });
       }
     });
 
     map.current = m;
-    return () => { m.remove(); map.current = null; setMapReady(false); };
+    return () => { m.remove(); map.current = null; setStyleVersion(0); };
   }, []);
 
   // ── Add all overlay sources + layers once map is ready ───────────────────
   useEffect(() => {
     const m = map.current;
-    if (!m || !mapReady) return;
+    if (!m || !styleVersion) return;
+
+    const addSource = (id: string) => {
+      if (!m.getSource(id)) m.addSource(id, { type: 'geojson', data: EMPTY });
+    };
+    const addLayer = (layer: maplibregl.LayerSpecification) => {
+      if (!m.getLayer(layer.id)) m.addLayer(layer);
+    };
 
     // ── SPC Day 1 Outlook ─────────────────────────────────────────────────
-    m.addSource(SPC_SOURCE, { type: 'geojson', data: EMPTY });
-    m.addLayer({
+    addSource(SPC_SOURCE);
+    addLayer({
       id: 'spc-outlook-fill',
       type: 'fill',
       source: SPC_SOURCE,
       paint: { 'fill-color': ['get', 'fill'], 'fill-opacity': 0.12 },
     });
-    m.addLayer({
+    addLayer({
       id: 'spc-outlook-outline',
       type: 'line',
       source: SPC_SOURCE,
@@ -139,14 +169,14 @@ export function RadarMap() {
     });
 
     // ── SPC Mesoscale Discussions ─────────────────────────────────────────
-    m.addSource(MCD_SOURCE, { type: 'geojson', data: EMPTY });
-    m.addLayer({
+    addSource(MCD_SOURCE);
+    addLayer({
       id: 'mcd-fill',
       type: 'fill',
       source: MCD_SOURCE,
       paint: { 'fill-color': '#ffb000', 'fill-opacity': 0.1 },
     });
-    m.addLayer({
+    addLayer({
       id: 'mcd-outline',
       type: 'line',
       source: MCD_SOURCE,
@@ -154,36 +184,36 @@ export function RadarMap() {
     });
 
     // ── NWS Alerts ─────────────────────────────────────────────────────────
-    m.addSource(ALERT_SOURCE, { type: 'geojson', data: EMPTY });
-    m.addLayer({
+    addSource(ALERT_SOURCE);
+    addLayer({
       id: 'alerts-watch-fill',
       type: 'fill',
       source: ALERT_SOURCE,
       filter: ['==', ['get', 'watch'], true],
       paint: { 'fill-color': ['get', 'color'], 'fill-opacity': 0.08 },
     });
-    m.addLayer({
+    addLayer({
       id: 'alerts-watch-outline',
       type: 'line',
       source: ALERT_SOURCE,
       filter: ['==', ['get', 'watch'], true],
       paint: { 'line-color': ['get', 'color'], 'line-width': 1.5, 'line-dasharray': [4, 3], 'line-opacity': 0.85 },
     });
-    m.addLayer({
+    addLayer({
       id: 'alerts-warning-fill',
       type: 'fill',
       source: ALERT_SOURCE,
       filter: ['==', ['get', 'watch'], false],
       paint: { 'fill-color': ['get', 'color'], 'fill-opacity': 0.18 },
     });
-    m.addLayer({
+    addLayer({
       id: 'alerts-warning-outline',
       type: 'line',
       source: ALERT_SOURCE,
       filter: ['all', ['==', ['get', 'watch'], false], ['==', ['get', 'tornado'], false]],
       paint: { 'line-color': ['get', 'color'], 'line-width': 1.5, 'line-opacity': 0.9 },
     });
-    m.addLayer({
+    addLayer({
       id: 'alerts-tornado-outline',
       type: 'line',
       source: ALERT_SOURCE,
@@ -193,8 +223,8 @@ export function RadarMap() {
 
     // ── SCIT motion vectors (below cell markers) ──────────────────────────
     // Two layers: a black halo for contrast, then a bold white dashed line on top.
-    m.addSource(SCIT_MOTION_SOURCE, { type: 'geojson', data: EMPTY });
-    m.addLayer({
+    addSource(SCIT_MOTION_SOURCE);
+    addLayer({
       id: 'scit-motion-halo',
       type: 'line',
       source: SCIT_MOTION_SOURCE,
@@ -205,7 +235,7 @@ export function RadarMap() {
         'line-opacity': 0.85,
       },
     });
-    m.addLayer({
+    addLayer({
       id: 'scit-motion-lines',
       type: 'line',
       source: SCIT_MOTION_SOURCE,
@@ -219,8 +249,8 @@ export function RadarMap() {
     });
 
     // ── SCIT cells (on top of motion lines) ───────────────────────────────
-    m.addSource(SCIT_SOURCE, { type: 'geojson', data: EMPTY });
-    m.addLayer({
+    addSource(SCIT_SOURCE);
+    addLayer({
       id: 'scit-cells',
       type: 'circle',
       source: SCIT_SOURCE,
@@ -233,7 +263,7 @@ export function RadarMap() {
       },
     });
     // Severe ring overlay (TVS/meso/large hail)
-    m.addLayer({
+    addLayer({
       id: 'scit-cells-severe-ring',
       type: 'circle',
       source: SCIT_SOURCE,
@@ -248,8 +278,8 @@ export function RadarMap() {
     });
 
     // ── mPING crowdsourced reports (below LSRs) ───────────────────────────
-    m.addSource(MPING_SOURCE, { type: 'geojson', data: EMPTY });
-    m.addLayer({
+    addSource(MPING_SOURCE);
+    addLayer({
       id: 'mping-points',
       type: 'circle',
       source: MPING_SOURCE,
@@ -263,8 +293,8 @@ export function RadarMap() {
     });
 
     // ── LSR points (top) ──────────────────────────────────────────────────
-    m.addSource(LSR_SOURCE, { type: 'geojson', data: EMPTY });
-    m.addLayer({
+    addSource(LSR_SOURCE);
+    addLayer({
       id: 'lsrs-circles',
       type: 'circle',
       source: LSR_SOURCE,
@@ -277,42 +307,58 @@ export function RadarMap() {
       },
     });
 
+  }, [styleVersion]);
+
+  // Delegated pointer handlers belong to the map and survive style replacement.
+  useEffect(() => {
+    const m = map.current;
+    if (!m) return;
+
+    m.on('click', (event) => {
+      const inspector = usePointInspectorStore.getState();
+      if (inspector.open) inspector.inspect({ lat: event.lngLat.lat, lon: event.lngLat.lng });
+    });
+    const onFeatureClick = (layer: string, handler: (event: MapLayerMouseEvent) => void) => {
+      m.on('click', layer, (event) => {
+        if (!usePointInspectorStore.getState().open) handler(event);
+      });
+    };
+
     // ── Click handlers ────────────────────────────────────────────────────
-    m.on('click', 'spc-outlook-fill', (e) => {
+    onFeatureClick('spc-outlook-fill', (e) => {
       const f = e.features?.[0];
       if (!f?.properties) return;
       const label = (f.properties.label as string) || '';
       const label2 = (f.properties.label2 as string) || '';
       if (!label) return;
+      const content = popupWithTitle(`${label} RISK`);
+      content.append(textBlock('terminal-popup-meta', label2));
       new maplibregl.Popup({ closeButton: true, closeOnClick: true })
         .setLngLat(e.lngLat)
-        .setHTML(
-          `<div class="terminal-popup-title">${label} RISK</div>` +
-          `<div class="terminal-popup-meta">${label2}</div>`,
-        )
+        .setDOMContent(content)
         .addTo(m);
     });
 
-    m.on('click', 'alerts-warning-fill', (e) => {
+    onFeatureClick('alerts-warning-fill', (e) => {
       const props = e.features?.[0]?.properties;
       const id = props?.id as string | undefined;
       if (!id) return;
       selectAlert(id);
       openAlertPanel(props?.severe ? 'SEVERE' : 'WARN');
     });
-    m.on('click', 'alerts-watch-fill', (e) => {
+    onFeatureClick('alerts-watch-fill', (e) => {
       const id = e.features?.[0]?.properties?.id as string | undefined;
       if (id) { selectAlert(id); openAlertPanel('WATCH'); }
     });
-    m.on('click', 'lsrs-circles', (e) => {
+    onFeatureClick('lsrs-circles', (e) => {
       const id = e.features?.[0]?.properties?.id as string | undefined;
       if (id) { selectLsr(id); setLsrPanelOpen(true); }
     });
-    m.on('click', 'scit-cells', (e) => {
+    onFeatureClick('scit-cells', (e) => {
       const id = e.features?.[0]?.properties?.id as string | undefined;
       if (id) { selectCell(id); setScitPanelOpen(true); }
     });
-    m.on('click', 'mcd-fill', (e) => {
+    onFeatureClick('mcd-fill', (e) => {
       const num = e.features?.[0]?.properties?.num as number | undefined;
       if (num !== undefined) { selectMcd(num); setMcdPanelOpen(true); }
     });
@@ -346,35 +392,16 @@ export function RadarMap() {
       const meso = String(p.meso ?? 'NONE');
       const hail = Number(p.maxHailSize ?? 0);
       const posh = Number(p.posh ?? 0);
-      const rows: string[] = [];
-      rows.push(`<div class="terminal-popup-title">CELL ${String(p.id)}</div>`);
-      rows.push(
-        `<div class="scit-hover-row"><span>dBZ</span><span>${Number(p.maxDbz)}</span></div>`,
-      );
-      rows.push(
-        `<div class="scit-hover-row"><span>TOP</span><span>${Number(p.top).toFixed(0)}K FT</span></div>`,
-      );
-      rows.push(
-        `<div class="scit-hover-row"><span>VIL</span><span>${Number(p.vil)}</span></div>`,
-      );
-      rows.push(
-        `<div class="scit-hover-row"><span>MOTION</span><span>${Number(p.motionDir)}° / ${Number(p.motionSpeed)} KT</span></div>`,
-      );
-      if (posh > 0) {
-        rows.push(`<div class="scit-hover-row"><span>POSH</span><span>${posh}%</span></div>`);
-      }
-      if (hail > 0) {
-        rows.push(
-          `<div class="scit-hover-row"><span>HAIL</span><span>${hail.toFixed(2)}″</span></div>`,
-        );
-      }
-      if (tvs !== 'NONE') {
-        rows.push(`<div class="scit-hover-row scit-hover-warn"><span>TVS</span><span>${tvs}</span></div>`);
-      }
-      if (meso !== 'NONE') {
-        rows.push(`<div class="scit-hover-row scit-hover-warn"><span>MESO</span><span>${meso}</span></div>`);
-      }
-      scitHoverPopup.setLngLat(e.lngLat).setHTML(rows.join('')).addTo(m);
+      const content = popupWithTitle(`CELL ${String(p.id)}`);
+      appendPopupRow(content, 'dBZ', String(Number(p.maxDbz)));
+      appendPopupRow(content, 'TOP', `${Number(p.top).toFixed(0)}K FT`);
+      appendPopupRow(content, 'VIL', String(Number(p.vil)));
+      appendPopupRow(content, 'MOTION', `${Number(p.motionDir)}° / ${Number(p.motionSpeed)} KT`);
+      if (posh > 0) appendPopupRow(content, 'POSH', `${posh}%`);
+      if (hail > 0) appendPopupRow(content, 'HAIL', `${hail.toFixed(2)}″`);
+      if (tvs !== 'NONE') appendPopupRow(content, 'TVS', tvs, true);
+      if (meso !== 'NONE') appendPopupRow(content, 'MESO', meso, true);
+      scitHoverPopup.setLngLat(e.lngLat).setDOMContent(content).addTo(m);
     });
     m.on('mouseleave', 'scit-cells', () => {
       scitHoverPopup.remove();
@@ -398,24 +425,20 @@ export function RadarMap() {
         : ageMin < 60
           ? `${ageMin}M AGO`
           : `${Math.round(ageMin / 60)}H AGO`;
-      const rows: string[] = [
-        `<div class="terminal-popup-title">${String(p.category)}</div>`,
-        `<div class="scit-hover-row"><span>${description}</span></div>`,
-      ];
-      if (ageText) {
-        rows.push(`<div class="scit-hover-row"><span>${ageText}</span></div>`);
-      }
-      mpingHoverPopup.setLngLat(e.lngLat).setHTML(rows.join('')).addTo(m);
+      const content = popupWithTitle(String(p.category));
+      content.append(textBlock('terminal-popup-meta', description));
+      if (ageText) content.append(textBlock('terminal-popup-meta', ageText));
+      mpingHoverPopup.setLngLat(e.lngLat).setDOMContent(content).addTo(m);
     });
     m.on('mouseleave', 'mping-points', () => {
       mpingHoverPopup.remove();
     });
-  }, [mapReady]);
+  }, []);
 
   // ── Sync alerts ────────────────────────────────────────────────────────────
   useEffect(() => {
     const m = map.current;
-    if (!m || !mapReady) return;
+    if (!m || !styleVersion) return;
     const source = m.getSource(ALERT_SOURCE) as maplibregl.GeoJSONSource | undefined;
     if (!source) return;
 
@@ -435,12 +458,12 @@ export function RadarMap() {
       }));
 
     source.setData({ type: 'FeatureCollection', features });
-  }, [alerts, mapReady]);
+  }, [alerts, styleVersion]);
 
   // ── Sync SPC outlook ──────────────────────────────────────────────────────
   useEffect(() => {
     const m = map.current;
-    if (!m || !mapReady) return;
+    if (!m || !styleVersion) return;
     const source = m.getSource(SPC_SOURCE) as maplibregl.GeoJSONSource | undefined;
     if (!source) return;
 
@@ -451,12 +474,12 @@ export function RadarMap() {
     }));
 
     source.setData({ type: 'FeatureCollection', features });
-  }, [outlookFeatures, mapReady]);
+  }, [outlookFeatures, styleVersion]);
 
   // ── Sync MCDs ──────────────────────────────────────────────────────────────
   useEffect(() => {
     const m = map.current;
-    if (!m || !mapReady) return;
+    if (!m || !styleVersion) return;
     const source = m.getSource(MCD_SOURCE) as maplibregl.GeoJSONSource | undefined;
     if (!source) return;
 
@@ -469,12 +492,12 @@ export function RadarMap() {
       }));
 
     source.setData({ type: 'FeatureCollection', features });
-  }, [mcds, mapReady]);
+  }, [mcds, styleVersion]);
 
   // ── Sync LSRs ──────────────────────────────────────────────────────────────
   useEffect(() => {
     const m = map.current;
-    if (!m || !mapReady) return;
+    if (!m || !styleVersion) return;
     const source = m.getSource(LSR_SOURCE) as maplibregl.GeoJSONSource | undefined;
     if (!source) return;
 
@@ -491,12 +514,12 @@ export function RadarMap() {
     }));
 
     source.setData({ type: 'FeatureCollection', features });
-  }, [lsrs, mapReady]);
+  }, [lsrs, styleVersion]);
 
   // ── Sync mPING reports ────────────────────────────────────────────────────
   useEffect(() => {
     const m = map.current;
-    if (!m || !mapReady) return;
+    if (!m || !styleVersion) return;
     const source = m.getSource(MPING_SOURCE) as maplibregl.GeoJSONSource | undefined;
     if (!source) return;
 
@@ -514,12 +537,12 @@ export function RadarMap() {
     }));
 
     source.setData({ type: 'FeatureCollection', features });
-  }, [mpingReports, mapReady]);
+  }, [mpingReports, styleVersion]);
 
   // ── Sync SCIT cells + motion vectors ──────────────────────────────────────
   useEffect(() => {
     const m = map.current;
-    if (!m || !mapReady) return;
+    if (!m || !styleVersion) return;
     const cellSrc = m.getSource(SCIT_SOURCE) as maplibregl.GeoJSONSource | undefined;
     const motionSrc = m.getSource(SCIT_MOTION_SOURCE) as maplibregl.GeoJSONSource | undefined;
     if (!cellSrc || !motionSrc) return;
@@ -557,59 +580,71 @@ export function RadarMap() {
 
     cellSrc.setData({ type: 'FeatureCollection', features: cellFeatures });
     motionSrc.setData({ type: 'FeatureCollection', features: motionFeatures });
-  }, [cells, mapReady]);
+  }, [cells, styleVersion]);
 
   // ── Visibility toggles ────────────────────────────────────────────────────
   useEffect(() => {
     const m = map.current;
-    if (!m || !mapReady) return;
+    if (!m || !styleVersion) return;
     const vis = showOutlook ? 'visible' : 'none';
     ['spc-outlook-fill', 'spc-outlook-outline'].forEach((id) => {
       if (m.getLayer(id)) m.setLayoutProperty(id, 'visibility', vis);
     });
-  }, [showOutlook, mapReady]);
+  }, [showOutlook, styleVersion]);
 
   useEffect(() => {
     const m = map.current;
-    if (!m || !mapReady) return;
+    if (!m || !styleVersion) return;
     const vis = showMcds ? 'visible' : 'none';
     ['mcd-fill', 'mcd-outline'].forEach((id) => {
       if (m.getLayer(id)) m.setLayoutProperty(id, 'visibility', vis);
     });
-  }, [showMcds, mapReady]);
+  }, [showMcds, styleVersion]);
 
   useEffect(() => {
     const m = map.current;
-    if (!m || !mapReady) return;
+    if (!m || !styleVersion) return;
     if (m.getLayer('lsrs-circles'))
       m.setLayoutProperty('lsrs-circles', 'visibility', showLsrs ? 'visible' : 'none');
-  }, [showLsrs, mapReady]);
+  }, [showLsrs, styleVersion]);
 
   useEffect(() => {
     const m = map.current;
-    if (!m || !mapReady) return;
+    if (!m || !styleVersion) return;
     if (m.getLayer('mping-points'))
       m.setLayoutProperty('mping-points', 'visibility', showMping ? 'visible' : 'none');
-  }, [showMping, mapReady]);
+  }, [showMping, styleVersion]);
 
   useEffect(() => {
     const m = map.current;
-    if (!m || !mapReady) return;
+    if (!m || !styleVersion) return;
     const vis = showCells ? 'visible' : 'none';
     ['scit-cells', 'scit-cells-severe-ring'].forEach((id) => {
       if (m.getLayer(id)) m.setLayoutProperty(id, 'visibility', vis);
     });
-  }, [showCells, mapReady]);
+  }, [showCells, styleVersion]);
 
   useEffect(() => {
     const m = map.current;
-    if (!m || !mapReady) return;
+    if (!m || !styleVersion) return;
     // Motion lines hidden when cells hidden, OR when motion toggle off
     const vis = showCells && showMotion ? 'visible' : 'none';
     ['scit-motion-halo', 'scit-motion-lines'].forEach((id) => {
       if (m.getLayer(id)) m.setLayoutProperty(id, 'visibility', vis);
     });
-  }, [showCells, showMotion, mapReady]);
+  }, [showCells, showMotion, styleVersion]);
+
+  useRadarMeasurementLayers(map, styleVersion);
+
+  useEffect(() => {
+    if (!mapReady || !map.current || !inspecting || !inspectedPoint) return;
+    const el = document.createElement('div');
+    el.className = 'inspected-point';
+    el.setAttribute('aria-label', 'Inspected location');
+    const marker = new maplibregl.Marker({ element: el })
+      .setLngLat([inspectedPoint.lon, inspectedPoint.lat]).addTo(map.current);
+    return () => { marker.remove(); };
+  }, [mapReady, inspecting, inspectedPoint]);
 
   // ── Home location marker ──────────────────────────────────────────────────
   useEffect(() => {
@@ -640,9 +675,9 @@ export function RadarMap() {
 
   useEffect(() => {
     const m = map.current;
-    if (!m || !mapReady || !m.getLayer('alerts-tornado-outline')) return;
+    if (!m || !styleVersion || !m.getLayer('alerts-tornado-outline')) return;
     m.setPaintProperty('alerts-tornado-outline', 'line-opacity', tornadoFlash ? 1 : 0.15);
-  }, [tornadoFlash, mapReady]);
+  }, [tornadoFlash, styleVersion]);
 
   // ── Sync radar frame layers ───────────────────────────────────────────────
   // Driven by loopFrames: useRadarLoop clears frames the moment the station
@@ -653,17 +688,17 @@ export function RadarMap() {
   // loop and refetching every tile.
   useEffect(() => {
     const m = map.current;
-    if (!m || !mapReady) return;
+    if (!m || !styleVersion) return;
     syncFrameLayers(m);
-  }, [mapReady, loopFrames, noiseFloorDbz]);
+  }, [styleVersion, loopFrames, noiseFloorDbz]);
 
   useEffect(() => {
     const m = map.current;
-    if (!m || !mapReady) return;
+    if (!m || !styleVersion) return;
     frameLayerIds.current.forEach((id, i) => {
       if (m.getLayer(id)) m.setPaintProperty(id, 'raster-opacity', i === currentFrameIndex ? 0.85 : 0);
     });
-  }, [currentFrameIndex, mapReady]);
+  }, [currentFrameIndex, styleVersion]);
 
   // ── Pan to station ────────────────────────────────────────────────────────
   useEffect(() => {
@@ -675,6 +710,8 @@ export function RadarMap() {
   useEffect(() => {
     const m = map.current;
     if (!m || !mapReady || !mapFocus) return;
+    // Opening the result panel changes the map width before ResizeObserver runs.
+    m.resize();
     if (mapFocus.kind === 'point') {
       m.flyTo({
         center: [mapFocus.lon, mapFocus.lat],
@@ -688,7 +725,6 @@ export function RadarMap() {
 
   // ── Helpers ───────────────────────────────────────────────────────────────
   function syncFrameLayers(m: maplibregl.Map) {
-    const product = getProduct(productCode);
     const stationId = station?.id ?? 'KHGX';
     // No timestamps yet → single no-TIME frame; GeoServer serves the latest scan.
     const times: (string | undefined)[] =
@@ -712,7 +748,10 @@ export function RadarMap() {
       if (m.getLayer(`radar-lyr-${key}`)) m.removeLayer(`radar-lyr-${key}`);
       if (m.getSource(`radar-src-${key}`)) m.removeSource(`radar-src-${key}`);
       frameKeys.current.delete(key);
+      failedRadarSources.current.delete(`radar-src-${key}`);
     }
+
+    setRadarTilesFailed(failedRadarSources.current.size > 0);
 
     // Add frames that are new — on a periodic refresh that's typically one
     // frame, so the rest of the loop keeps its already-loaded tiles.
@@ -745,9 +784,47 @@ export function RadarMap() {
     });
   }
 
+  function retryRadarTiles() {
+    const m = map.current;
+    if (!m) return;
+    for (const sourceId of failedRadarSources.current) {
+      if (m.getSource(sourceId)) m.refreshTiles(sourceId);
+    }
+    failedRadarSources.current.clear();
+    setRadarTilesFailed(false);
+  }
+
   return (
-    <div className="relative flex-1 overflow-hidden">
-      <div ref={mapContainer} className="absolute inset-0" />
+    <div className={`relative flex-1 min-w-0 overflow-hidden ${inspecting ? 'inspecting-map' : ''}`}>
+      <div
+        ref={mapContainer}
+        className="absolute inset-0"
+        onKeyDown={(event) => {
+          if (!inspecting || event.target !== map.current?.getCanvas()) return;
+          if (event.key === 'Enter') {
+            const center = map.current.getCenter();
+            usePointInspectorStore.getState().inspect({ lat: center.lat, lon: center.lng });
+            event.preventDefault();
+          } else if (event.key === 'Escape') {
+            usePointInspectorStore.getState().close();
+          }
+        }}
+      />
+
+      <div className="absolute top-2 left-2 z-20 flex gap-1 bg-terminal">
+        <button
+          className={`retro-btn text-xs px-2 py-0.5 ${inspecting ? 'active' : ''}`}
+          aria-pressed={inspecting}
+          title="Inspect weather at a point"
+          onClick={() => {
+            toggleInspector();
+            if (!inspecting) map.current?.getCanvas().focus({ preventScroll: true });
+          }}
+        >
+          Inspect
+        </button>
+        <InspectHomeButton />
+      </div>
 
       {/* Layer toggles */}
       <div className="absolute top-2 right-2 flex flex-col gap-1 pointer-events-auto" style={{ zIndex: 20 }}>
@@ -777,13 +854,14 @@ export function RadarMap() {
         >
           MOTION
         </button>
+        <RangeRingsToggle />
         <button
           onClick={toggleLsrs}
           className={`retro-btn text-xs px-2 py-0.5 ${showLsrs ? 'active' : ''}`}
         >
           LSR
         </button>
-        {MPING_ENABLED && (
+        {mpingEnabled && (
           <button
             onClick={toggleMping}
             className={`retro-btn text-xs px-2 py-0.5 ${showMping ? 'active' : ''}`}
@@ -793,11 +871,45 @@ export function RadarMap() {
         )}
       </div>
 
-      {mapError && (
-        <div className="absolute bottom-8 left-2 text-xs text-amber-dim pointer-events-none" style={{ zIndex: 20 }}>
-          ⚠ {mapError}
+      <div className="absolute bottom-2 left-2 right-2 flex flex-col items-start gap-1 pointer-events-none">
+        <RadarCursorReadout map={mapReady ? map.current : null} />
+        {basemapOffline && (
+          <div role="status" className="bg-terminal px-2 py-1 text-xs text-amber">Basemap unavailable</div>
+        )}
+        {radarTilesFailed && (
+          <div role="status" className="pointer-events-auto bg-terminal px-2 py-1 text-xs text-amber">
+            Some radar tiles failed to load.
+            <button className="ml-2 underline" onClick={retryRadarTiles}>Retry tiles</button>
+          </div>
+        )}
+        <div className="pointer-events-auto max-w-full">
+          <RadarLegend key={legendUrl} product={product} url={legendUrl} noiseFloorDbz={noiseFloorDbz} />
         </div>
-      )}
+      </div>
     </div>
   );
+}
+
+function textBlock(className: string, text: string) {
+  const element = document.createElement('div');
+  element.className = className;
+  element.textContent = text;
+  return element;
+}
+
+function popupWithTitle(title: string) {
+  const content = document.createElement('div');
+  content.append(textBlock('terminal-popup-title', title));
+  return content;
+}
+
+function appendPopupRow(content: HTMLElement, label: string, value: string, warning = false) {
+  const row = document.createElement('div');
+  row.className = warning ? 'scit-hover-row scit-hover-warn' : 'scit-hover-row';
+  const name = document.createElement('span');
+  name.textContent = label;
+  const reading = document.createElement('span');
+  reading.textContent = value;
+  row.append(name, reading);
+  content.append(row);
 }

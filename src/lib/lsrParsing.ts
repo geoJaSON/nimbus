@@ -1,5 +1,5 @@
 import type { LocalStormReport } from '../types';
-import { haversineKm } from './stationList';
+import { fetchWeatherFeatures } from './weatherFeed';
 
 // Iowa State IEM re-serves NWS Local Storm Reports as parsed GeoJSON —
 // no fixed-width text parsing, and reports come from every WFO (the old
@@ -8,7 +8,8 @@ import { haversineKm } from './stationList';
 const IEM_LSR_URL = 'https://mesonet.agron.iastate.edu/geojson/lsr.geojson';
 
 // WSR-88D long-range reflectivity reaches ~460 km from the site
-const LSR_RANGE_KM = 460;
+export const LSR_RANGE_KM = 460;
+export const LSR_HOURS_BACK = 12;
 
 function classifyEvent(type: string): LocalStormReport['type'] {
   const t = type.toUpperCase();
@@ -21,20 +22,14 @@ function classifyEvent(type: string): LocalStormReport['type'] {
 }
 
 export async function fetchLsrs(
-  stationLat: number,
-  stationLon: number,
-  hours: number,
   signal?: AbortSignal,
 ): Promise<LocalStormReport[]> {
-  const res = await fetch(`${IEM_LSR_URL}?hours=${hours}`, { signal });
-  if (!res.ok) throw new Error(`IEM LSR fetch failed: ${res.status}`);
-  const data = await res.json();
-  const features: any[] = data.features ?? [];
-
+  const features = await fetchWeatherFeatures<GeoJSON.Point>(`${IEM_LSR_URL}?hours=${LSR_HOURS_BACK}`, signal);
   return features
-    .filter((f) => f.geometry?.coordinates?.length === 2 && f.properties)
+    .filter((f) => f.geometry?.type === 'Point' && f.geometry.coordinates.length === 2 &&
+      f.geometry.coordinates.every(Number.isFinite) && f.properties)
     .map((f): LocalStormReport => {
-      const p = f.properties;
+      const p = f.properties!;
       const [lon, lat] = f.geometry.coordinates;
       const typetext = String(p.typetext ?? '');
       const magnitude = p.magnitude
@@ -53,7 +48,7 @@ export async function fetchLsrs(
         source: p.source ?? p.wfo ?? '',
       };
     })
-    .filter((l) => haversineKm(stationLat, stationLon, l.lat, l.lon) <= LSR_RANGE_KM);
+    .filter((l) => Number.isFinite(l.time.getTime()));
 }
 
 export const LSR_COLORS: Record<LocalStormReport['type'], string> = {

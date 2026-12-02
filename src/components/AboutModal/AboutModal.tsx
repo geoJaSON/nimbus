@@ -9,8 +9,8 @@ const DATA_SOURCES = [
   { name: 'NWS API', url: 'https://api.weather.gov', detail: 'Watches, warnings, advisories' },
   { name: 'NOAA NCEP GeoServer', url: 'https://opengeo.ncep.noaa.gov', detail: 'Radar tiles (WMS): Super-Res REF/VEL, HCA, CONUS mosaics' },
   { name: 'NOAA SPC', url: 'https://www.spc.noaa.gov', detail: 'Day 1 convective outlook, mesoscale discussions' },
-  { name: 'IEM (Iowa State)', url: 'https://mesonet.agron.iastate.edu', detail: 'SCIT storm-cell attributes, local storm reports, MCD index' },
-  { name: 'OU / NSSL mPING', url: 'https://mping.ou.edu', detail: 'Crowdsourced weather reports (v1.1 — pending API key)' },
+  { name: 'IEM (Iowa State)', url: 'https://mesonet.agron.iastate.edu', detail: 'SCIT storm-cell attributes, local storm reports' },
+  { name: 'OU / NSSL mPING', url: 'https://mping.ou.edu', detail: 'Crowdsourced weather reports (optional desktop API key)' },
 ];
 
 const TECH = [

@@ -1,17 +1,17 @@
 import type { StormCell } from '../types';
+import { fetchWeatherFeatures } from './weatherFeed';
 
 const IEM_NEXRAD_ATTR = 'https://mesonet.agron.iastate.edu/geojson/nexrad_attr.py';
 
 export async function fetchStormCells(signal?: AbortSignal): Promise<StormCell[]> {
-  const res = await fetch(IEM_NEXRAD_ATTR, { signal });
-  if (!res.ok) return [];
-  const data = await res.json();
-  const features: any[] = data.features ?? [];
-
+  const features = await fetchWeatherFeatures<GeoJSON.Point>(IEM_NEXRAD_ATTR, signal);
   return features
     .filter((f) => f.geometry?.coordinates?.length === 2 && f.properties)
     .map((f): StormCell => {
-      const p = f.properties;
+      const p = f.properties!;
+      // IEM gives the direction the cell comes from. Store its heading.
+      const from = Number(p.drct);
+      const hasBearing = p.drct != null && Number.isFinite(from) && from >= 0 && from <= 360;
       return {
         id: String(p.storm_id ?? f.id ?? ''),
         radarId: String(p.nexrad ?? ''),
@@ -28,8 +28,8 @@ export async function fetchStormCells(signal?: AbortSignal): Promise<StormCell[]
         maxHailSize: Number(p.max_size ?? 0),
         tvs: String(p.tvs ?? 'NONE'),
         meso: String(p.meso ?? 'NONE'),
-        motionDir: Number(p.drct ?? 0),
-        motionSpeed: Number(p.sknt ?? 0),
+        motionDir: hasBearing ? (from + 180) % 360 : 0,
+        motionSpeed: hasBearing ? Number(p.sknt ?? 0) : 0,
         valid: new Date(p.valid),
       };
     });

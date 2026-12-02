@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useRadarStore } from '../store/radarStore';
 import { useSettingsStore } from '../store/settingsStore';
+import { pollWeatherFeed } from '../lib/weatherFeed';
 import { fetchScanTimestamps } from '../lib/wmsCapabilities';
 import type { LoopFrame } from '../types';
 
@@ -25,62 +26,34 @@ export function useRadarLoop() {
   const isLoopPlaying = useRadarStore((s) => s.isLoopPlaying);
   const loopSpeed = useRadarStore((s) => s.loopSpeed);
   const loopFrames = useRadarStore((s) => s.loopFrames);
-  const setLoopFrames = useRadarStore((s) => s.setLoopFrames);
-  const refreshLoopFrames = useRadarStore((s) => s.refreshLoopFrames);
-  const setLoadingTiles = useRadarStore((s) => s.setLoadingTiles);
   const stepFrame = useRadarStore((s) => s.stepFrame);
+  const lastSource = useRef<string | null>(null);
+  const stationId = station?.id;
 
-  const abortRef = useRef<AbortController | null>(null);
-
-  // Fetch timestamps whenever station or product changes — and periodically
-  // re-fetch to pick up new scans without the user reloading.
   useEffect(() => {
-    if (!station) return;
-
-    abortRef.current?.abort();
-    const ac = new AbortController();
-    abortRef.current = ac;
-
+    if (!stationId) return;
+    const { setLoopFrames, refreshLoopFrames, setLoadingTiles, setScanTimesFailed } = useRadarStore.getState();
+    const source = stationId + '|' + productCode;
+    if (source !== lastSource.current) {
+      lastSource.current = source;
+      setLoopFrames([]);
+      setScanTimesFailed(false);
+    }
     setLoadingTiles(true);
-
-    // Drop the previous product/station's frames right away. The map renders
-    // a single no-TIME frame (GeoServer serves the latest scan) while the
-    // timestamp fetch is in flight, so switching products shows imagery
-    // immediately instead of holding stale layers until the fetch lands.
-    setLoopFrames([]);
-
-    // Initial load: jump to latest frame.
-    fetchScanTimestamps(station.id, productCode, loopDepth)
-      .then((timestamps) => {
-        if (ac.signal.aborted) return;
-        setLoopFrames(framesFromTimestamps(timestamps));
-      })
-      .catch((err) => {
-        if (ac.signal.aborted) return;
-        console.warn('Failed to fetch scan timestamps:', err);
-        setLoopFrames([]);
-      })
-      .finally(() => {
-        if (!ac.signal.aborted) setLoadingTiles(false);
-      });
-
-    // Periodic refresh: preserve user's scrub position.
-    const intervalId = setInterval(async () => {
-      if (ac.signal.aborted) return;
-      try {
-        const timestamps = await fetchScanTimestamps(station.id, productCode, loopDepth);
-        if (ac.signal.aborted) return;
+    return pollWeatherFeed(
+      REFRESH_MS,
+      (signal) => fetchScanTimestamps(stationId, productCode, loopDepth, signal),
+      (timestamps) => {
         refreshLoopFrames(framesFromTimestamps(timestamps));
-      } catch {
-        // Silent — keep showing existing frames, try again next tick.
-      }
-    }, REFRESH_MS);
-
-    return () => {
-      ac.abort();
-      clearInterval(intervalId);
-    };
-  }, [station?.id, productCode, loopDepth]);
+        setScanTimesFailed(false);
+        setLoadingTiles(false);
+      },
+      () => {
+        setScanTimesFailed(true);
+        setLoadingTiles(false);
+      },
+    );
+  }, [stationId, productCode, loopDepth]);
 
   // Playback timer
   useEffect(() => {

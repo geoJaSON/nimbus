@@ -1,4 +1,6 @@
 import { useEffect } from 'react';
+import { PointInspectorPanel } from './components/PointInspector/PointInspectorPanel';
+import { usePointInspectorStore } from './store/pointInspectorStore';
 import { Titlebar } from './components/Titlebar/Titlebar';
 import { RadarMap } from './components/RadarMap/RadarMap';
 import { ProductSelector } from './components/ProductSelector/ProductSelector';
@@ -10,6 +12,7 @@ import { SCITPanel } from './components/SCITPanel/SCITPanel';
 import { MCDPanel } from './components/MCDPanel/MCDPanel';
 import { AboutModal } from './components/AboutModal/AboutModal';
 import { SettingsModal } from './components/SettingsModal/SettingsModal';
+import { FeedStatus } from './components/shared/FeedStatus';
 import { StatusBar } from './components/shared/StatusBar';
 import { useUIStore } from './store/uiStore';
 import { useSettingsStore } from './store/settingsStore';
@@ -21,9 +24,10 @@ import { useSpcData } from './hooks/useSpcData';
 import { useLsrFetch } from './hooks/useLsrFetch';
 import { useScitData } from './hooks/useScitData';
 import { useMcdData } from './hooks/useMcdData';
-import { useMpingData } from './hooks/useMpingData'; // no-op until VITE_MPING_TOKEN is set
+import { useMpingData } from './hooks/useMpingData';
 
 export default function App() {
+  const inspecting = usePointInspectorStore((s) => s.open);
   const stationPickerOpen = useUIStore((s) => s.stationPickerOpen);
   const alertPanelOpen = useUIStore((s) => s.alertPanelOpen);
   const lsrPanelOpen = useUIStore((s) => s.lsrPanelOpen);
@@ -65,6 +69,7 @@ export default function App() {
           <StationPicker onClose={() => setStationPickerOpen(false)} />
         )}
         <RadarMap />
+        {inspecting && <PointInspectorPanel />}
         {scitPanelOpen && (
           <SCITPanel onClose={() => setScitPanelOpen(false)} />
         )}
@@ -79,6 +84,7 @@ export default function App() {
         )}
       </div>
 
+      <FeedStatus />
       <StatusBar />
 
       {aboutModalOpen && (

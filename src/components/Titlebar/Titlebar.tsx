@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { useLsrQuery } from '../../hooks/useLsrQuery';
 import { useRadarStore } from '../../store/radarStore';
 import { useAlertStore } from '../../store/alertStore';
 import { useSpcStore } from '../../store/spcStore';
@@ -13,9 +14,12 @@ import { RetroButton } from '../shared/RetroButton';
 export function Titlebar() {
   const station = useRadarStore((s) => s.station);
   const alerts = useAlertStore((s) => s.alerts);
-  const lsrCount = useSpcStore((s) => s.lsrs.length);
+  const { visibleReports } = useLsrQuery();
+  const lsrCount = visibleReports.length;
   const outlookFeatures = useSpcStore((s) => s.outlookFeatures);
   const cells = useScitStore((s) => s.cells);
+  const alertsUnavailable = useAlertStore((s) => s.unavailable);
+  const mcdFailed = useMcdStore((s) => s.failed);
   const mcdCount = useMcdStore((s) => s.mcds.length);
 
   const stationPickerOpen = useUIStore((s) => s.stationPickerOpen);
@@ -108,6 +112,9 @@ export function Titlebar() {
 
       {/* Alert filter buttons — replace the old ALERTS panel. Each opens the
           panel with its respective filter. */}
+      {alertsUnavailable && alerts.length === 0 && (
+        <RetroButton active={alertPanelOpen} onClick={() => onAlertFilterClick('WARN')}>ALERTS</RetroButton>
+      )}
       {severeCount > 0 && (
         <button
           onClick={() => onAlertFilterClick('SEVERE')}
@@ -152,9 +159,9 @@ export function Titlebar() {
       )}
 
       <div className="ml-auto flex items-center gap-2 text-xs text-phosphor-dim">
-        {mcdCount > 0 && (
+        {(mcdCount > 0 || mcdFailed || mcdPanelOpen) && (
           <RetroButton active={mcdPanelOpen} onClick={toggleMcdPanel}>
-            MCD ({mcdCount})
+            MCD{mcdCount > 0 ? ` (${mcdCount})` : ''}
           </RetroButton>
         )}
 

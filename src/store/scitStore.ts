@@ -5,6 +5,8 @@ import type { StormCell } from '../types';
 interface ScitState {
   cells: StormCell[];           // cells for current station (already filtered)
   fetchedAt: Date | null;
+  failed: boolean;
+  markFailed: () => void;
   selectedCellId: string | null;
   showCells: boolean;
   showMotion: boolean;
@@ -21,12 +23,14 @@ export const useScitStore = create<ScitState>()(
     (set) => ({
       cells: [],
       fetchedAt: null,
+      failed: false,
+      markFailed: () => set({ failed: true }),
       selectedCellId: null,
       showCells: true,
       showMotion: true,
 
-      setCells: (cells, at) => set({ cells, fetchedAt: at }),
-      clearCells: () => set({ cells: [], fetchedAt: null, selectedCellId: null }),
+      setCells: (cells, at) => set({ cells, fetchedAt: at, failed: false }),
+      clearCells: () => set({ cells: [], fetchedAt: null, failed: false, selectedCellId: null }),
       selectCell: (id) => set({ selectedCellId: id }),
       toggleCells: () => set((s) => ({ showCells: !s.showCells })),
       toggleMotion: () => set((s) => ({ showMotion: !s.showMotion })),

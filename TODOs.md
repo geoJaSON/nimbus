@@ -8,4 +8,4 @@
 [x] LSR 400 Bad Request — fixed: switched to IEM LSR GeoJSON (radar IDs ≠ WFO IDs; old per-WFO product fetch also missed neighboring offices' reports). Text parser removed.
 
 ## v1.1
-[] mPING — plumbing done: hook, store, map layer, and MPING toggle are live but gated on VITE_MPING_TOKEN (see .env.example). Once the OU API key is granted, copy .env.example to .env, paste the token, rebuild — no code changes needed.
+[x] mPING reads the user’s runtime NIMBUS_MPING_TOKEN in the desktop app. See README for access requirements.

@@ -1,3 +1,4 @@
+import { useScanAge } from '../../hooks/useScanAge';
 import { useRadarStore } from '../../store/radarStore';
 import { getProduct } from '../../lib/radarProducts';
 import { APP_VERSION } from '../../lib/version';
@@ -11,8 +12,7 @@ export function StatusBar() {
 
   const product = getProduct(productCode);
 
-  const scanAgeMs = scanTime ? Date.now() - scanTime.getTime() : null;
-  const scanAgeMin = scanAgeMs !== null ? Math.floor(scanAgeMs / 60000) : null;
+  const scanAgeMin = useScanAge(scanTime);
   const ageColor =
     scanAgeMin === null
       ? 'text-phosphor-dim'
@@ -28,9 +28,11 @@ export function StatusBar() {
         PROD:{' '}
         <span className="text-phosphor">{product.label.toUpperCase()}</span>
       </span>
-      <span>
-        TILT: <span className="text-phosphor">{tilt.toFixed(1)}°</span>
-      </span>
+      {product.scope === 'station' && (
+        <span>
+          TILT: <span className="text-phosphor">{tilt.toFixed(1)}°</span>
+        </span>
+      )}
       {station && (
         <span>
           SITE: <span className="text-phosphor">{station.id}</span>

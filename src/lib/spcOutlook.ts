@@ -1,32 +1,23 @@
 import type { SpcOutlookFeature } from '../types';
+import { fetchWeatherFeatures } from './weatherFeed';
 
 // SPC publishes the current Day 1 categorical outlook at a stable URL —
 // no need to guess archive issuance timestamps (which 404 whenever the
 // guess misses or publishing lags).
 const SPC_DAY1_LATEST = 'https://www.spc.noaa.gov/products/outlook/day1otlk_cat.lyr.geojson';
 
-export async function fetchSpcDay1Outlook(): Promise<SpcOutlookFeature[]> {
-  try {
-    const res = await fetch(SPC_DAY1_LATEST);
-    if (!res.ok) return [];
-    const data = await res.json();
-    if (!Array.isArray(data?.features)) return [];
-
-    return data.features
-      .map((f: any): SpcOutlookFeature | null => {
-        if (!f.geometry || !f.properties) return null;
-        return {
-          label: f.properties.LABEL ?? '',
-          label2: f.properties.LABEL2 ?? '',
-          fill: (f.properties.fill ?? f.properties.FILL ?? '#808080').slice(0, 7),
-          stroke: (f.properties.stroke ?? f.properties.STROKE ?? '#808080').slice(0, 7),
-          geometry: f.geometry,
-        };
-      })
-      .filter((f: SpcOutlookFeature | null): f is SpcOutlookFeature => f !== null);
-  } catch {
-    return [];
-  }
+export async function fetchSpcDay1Outlook(signal?: AbortSignal): Promise<SpcOutlookFeature[]> {
+  const features = await fetchWeatherFeatures<GeoJSON.Polygon | GeoJSON.MultiPolygon>(SPC_DAY1_LATEST, signal);
+  return features.flatMap(({ properties, geometry }) => {
+    if (!geometry || !properties) return [];
+    return [{
+      label: properties.LABEL ?? '',
+      label2: properties.LABEL2 ?? '',
+      fill: (properties.fill ?? properties.FILL ?? '#808080').slice(0, 7),
+      stroke: (properties.stroke ?? properties.STROKE ?? '#808080').slice(0, 7),
+      geometry,
+    }];
+  });
 }
 
 // SPC category display order (highest severity first)

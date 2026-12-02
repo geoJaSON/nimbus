@@ -22,7 +22,12 @@ export function useNearestStation() {
 
     let cancelled = false;
     ipGeolocate().then((loc) => {
-      if (cancelled) return;
+      if (cancelled || useRadarStore.getState().station) return;
+      const chosenHome = useSettingsStore.getState().homeLocation;
+      if (chosenHome) {
+        setStation(findNearestStation(chosenHome.lat, chosenHome.lon));
+        return;
+      }
       if (loc) {
         setHomeLocation(loc);
         setStation(findNearestStation(loc.lat, loc.lon));

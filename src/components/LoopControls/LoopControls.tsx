@@ -1,3 +1,4 @@
+import { useScanAge } from '../../hooks/useScanAge';
 import { useRadarStore } from '../../store/radarStore';
 import { RetroButton } from '../shared/RetroButton';
 
@@ -16,8 +17,7 @@ export function LoopControls() {
   const frameCount = loopFrames.length;
   const frameNum = frameCount > 0 ? currentFrameIndex + 1 : 0;
 
-  const scanAgeMs = scanTime ? Date.now() - scanTime.getTime() : null;
-  const scanAgeMin = scanAgeMs !== null ? Math.floor(scanAgeMs / 60000) : null;
+  const scanAgeMin = useScanAge(scanTime);
   const ageColor =
     scanAgeMin === null ? 'text-phosphor-dim' :
     scanAgeMin > 15 ? 'text-warn-tornado' :

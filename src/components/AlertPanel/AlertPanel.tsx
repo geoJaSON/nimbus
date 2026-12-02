@@ -1,8 +1,10 @@
+import { useEffect, useRef } from 'react';
 import { useAlertStore } from '../../store/alertStore';
 import { useUIStore, type AlertFilter } from '../../store/uiStore';
 import { alertColor, isWatch, isTornado, isSevere } from '../../lib/alertParsing';
 import { polygonBounds } from '../../lib/geoBounds';
 import { TerminalPanel } from '../shared/TerminalPanel';
+import { FeedFailureNotice } from '../shared/FeedFailureNotice';
 import type { WeatherAlert } from '../../types';
 
 interface AlertPanelProps {
@@ -29,20 +31,31 @@ export function AlertPanel({ onClose }: AlertPanelProps) {
   const selectedAlertId = useAlertStore((s) => s.selectedAlertId);
   const selectAlert = useAlertStore((s) => s.selectAlert);
   const lastFetched = useAlertStore((s) => s.lastFetched);
+  const unavailable = useAlertStore((s) => s.unavailable);
   const filter = useUIStore((s) => s.alertFilter);
   const setFilter = useUIStore((s) => s.setAlertFilter);
   const focusMap = useUIStore((s) => s.focusMap);
 
   const selectedAlert = alerts.find((a) => a.id === selectedAlertId) ?? null;
   const filtered = alerts.filter((a) => matchesFilter(a, filter));
+  const pendingFocus = useRef<string | null>(null);
 
   const handleSelect = (alert: WeatherAlert) => {
+    pendingFocus.current = alert.id;
     selectAlert(alert.id);
-    if (alert.polygon) {
-      const bounds = polygonBounds(alert.polygon);
-      if (bounds) focusMap({ key: `alert-${alert.id}-${Date.now()}`, kind: 'bounds', bounds });
-    }
   };
+
+  // A watch can be selected while its county boundaries are still loading.
+  useEffect(() => {
+    if (pendingFocus.current !== selectedAlert?.id) {
+      pendingFocus.current = null;
+      return;
+    }
+    if (!selectedAlert.polygon) return;
+    const bounds = polygonBounds(selectedAlert.polygon);
+    if (bounds) focusMap({ key: `alert-${selectedAlert.id}-${Date.now()}`, kind: 'bounds', bounds });
+    pendingFocus.current = null;
+  }, [selectedAlert, focusMap]);
 
   return (
     <TerminalPanel
@@ -50,15 +63,17 @@ export function AlertPanel({ onClose }: AlertPanelProps) {
       onClose={onClose}
       width="w-80"
     >
+      {unavailable && <FeedFailureNotice lastSuccess={lastFetched} />}
       {selectedAlert ? (
         <AlertDetail alert={selectedAlert} onBack={() => selectAlert(null)} />
-      ) : (
+      ) : (!unavailable || lastFetched !== null) && (
         <AlertList
           alerts={filtered}
           filter={filter}
           onFilter={setFilter}
           onSelect={handleSelect}
           lastFetched={lastFetched}
+          unavailable={unavailable}
         />
       )}
     </TerminalPanel>
@@ -73,12 +88,14 @@ function AlertList({
   onFilter,
   onSelect,
   lastFetched,
+  unavailable,
 }: {
   alerts: WeatherAlert[];
   filter: AlertFilter;
   onFilter: (f: AlertFilter) => void;
   onSelect: (alert: WeatherAlert) => void;
   lastFetched: Date | null;
+  unavailable: boolean;
 }) {
   return (
     <div className="flex flex-col h-full">
@@ -102,7 +119,7 @@ function AlertList({
 
       {alerts.length === 0 ? (
         <div className="flex-1 flex items-center justify-center text-xs text-terminal-border">
-          NO {FILTER_TITLES[filter]}
+          {unavailable ? 'Waiting for the next update' : lastFetched ? `NO ${FILTER_TITLES[filter]}` : 'FETCHING ALERTS…'}
         </div>
       ) : (
         <div className="flex-1 overflow-y-auto">
@@ -175,6 +192,8 @@ function AlertDetail({ alert, onBack }: { alert: WeatherAlert; onBack: () => voi
           {alert.event.toUpperCase()}
         </div>
         <div className="text-xs text-phosphor-dim">{alert.wfo}</div>
+        {alert.areaDescription && <div className="text-xs text-phosphor-dim">{alert.areaDescription}</div>}
+        {!alert.polygon && <div className="text-xs text-amber">Map boundary unavailable</div>}
       </div>
 
       {/* Meta */}

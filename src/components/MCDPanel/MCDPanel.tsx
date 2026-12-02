@@ -2,6 +2,7 @@ import { useMcdStore } from '../../store/mcdStore';
 import { useUIStore } from '../../store/uiStore';
 import { polygonBounds } from '../../lib/geoBounds';
 import { TerminalPanel } from '../shared/TerminalPanel';
+import { FeedFailureNotice } from '../shared/FeedFailureNotice';
 import type { MesoscaleDiscussion } from '../../types';
 
 interface MCDPanelProps {
@@ -11,6 +12,7 @@ interface MCDPanelProps {
 export function MCDPanel({ onClose }: MCDPanelProps) {
   const mcds = useMcdStore((s) => s.mcds);
   const fetchedAt = useMcdStore((s) => s.fetchedAt);
+  const failed = useMcdStore((s) => s.failed);
   const selectedMcdNum = useMcdStore((s) => s.selectedMcdNum);
   const selectMcd = useMcdStore((s) => s.selectMcd);
   const focusMap = useUIStore((s) => s.focusMap);
@@ -27,9 +29,10 @@ export function MCDPanel({ onClose }: MCDPanelProps) {
 
   return (
     <TerminalPanel title={`MCD (${mcds.length})`} onClose={onClose} width="w-80">
+      {failed && <FeedFailureNotice lastSuccess={fetchedAt} />}
       {selected ? (
         <McdDetail mcd={selected} onBack={() => selectMcd(null)} />
-      ) : (
+      ) : (!failed || mcds.length > 0) && (
         <McdList mcds={mcds} onSelect={handleSelect} fetchedAt={fetchedAt} />
       )}
     </TerminalPanel>
@@ -45,7 +48,7 @@ function McdList({
   onSelect: (m: MesoscaleDiscussion) => void;
   fetchedAt: Date | null;
 }) {
-  const sorted = [...mcds].sort((a, b) => b.issued.getTime() - a.issued.getTime());
+  const sorted = [...mcds].sort((a, b) => (b.issued?.getTime() ?? 0) - (a.issued?.getTime() ?? 0));
 
   const emptyMessage = fetchedAt === null ? 'FETCHING...' : 'NO ACTIVE MCDs';
 
@@ -76,7 +79,7 @@ function McdList({
 }
 
 function McdRow({ mcd, onSelect }: { mcd: MesoscaleDiscussion; onSelect: (m: MesoscaleDiscussion) => void }) {
-  const expiresInMin = Math.round((mcd.expires.getTime() - Date.now()) / 60000);
+  const expiresInMin = mcd.expires && Math.max(0, Math.ceil((mcd.expires.getTime() - Date.now()) / 60000));
   const watchLikely = mcd.watchConfidence !== null && mcd.watchConfidence >= 60;
 
   return (
@@ -89,7 +92,7 @@ function McdRow({ mcd, onSelect }: { mcd: MesoscaleDiscussion; onSelect: (m: Mes
           ◆ MCD #{mcd.productNum}
         </span>
         <span className="text-xs tabular-nums shrink-0 text-phosphor-dim">
-          EXP {expiresInMin}M
+          {expiresInMin !== null && `EXP ${expiresInMin}M`}
         </span>
       </div>
       <div className="text-xs text-phosphor-dim mt-0.5 line-clamp-2 leading-tight">
@@ -116,8 +119,8 @@ function McdDetail({ mcd, onBack }: { mcd: MesoscaleDiscussion; onBack: () => vo
       </div>
 
       <div className="px-3 py-2 border-b border-terminal-border text-xs text-phosphor-dim shrink-0 space-y-0.5">
-        <div>ISSUED: <span className="text-phosphor">{mcd.issued.toISOString().slice(0, 16).replace('T', ' ')}Z</span></div>
-        <div>EXPIRES: <span className="text-phosphor">{mcd.expires.toISOString().slice(0, 16).replace('T', ' ')}Z</span></div>
+        {mcd.issued && <div>ISSUED: <span className="text-phosphor">{mcd.issued.toISOString().slice(0, 16).replace('T', ' ')}Z</span></div>}
+        {mcd.expires && <div>EXPIRES: <span className="text-phosphor">{mcd.expires.toISOString().slice(0, 16).replace('T', ' ')}Z</span></div>}
         {mcd.watchConfidence !== null && (
           <div>WATCH PROB: <span className="text-phosphor">{mcd.watchConfidence}%</span></div>
         )}

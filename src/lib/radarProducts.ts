@@ -121,16 +121,23 @@ export function getProduct(code: string): RadarProductDef {
   return RADAR_PRODUCTS.find((p) => p.code === code) ?? DEFAULT_PRODUCT;
 }
 
-const WMS_BASE = 'https://opengeo.ncep.noaa.gov/geoserver';
+export function wmsLayer(product: RadarProductDef, stationId: string) {
+  const workspace = product.scope === 'station' ? stationId.toLowerCase() : 'conus';
+  const layerName = product.scope === 'station' ? `${workspace}_${product.layerSuffix}` : product.layerSuffix;
+  return { endpoint: `https://opengeo.ncep.noaa.gov/geoserver/${workspace}/ows`, layerName };
+}
+
+export function buildLegendUrl(product: RadarProductDef, stationId: string): string {
+  const { endpoint, layerName } = wmsLayer(product, stationId);
+  const params = new URLSearchParams({
+    SERVICE: 'WMS', VERSION: '1.3.0', REQUEST: 'GetLegendGraphic',
+    FORMAT: 'image/png', WIDTH: '500', HEIGHT: '30', LAYER: layerName,
+  });
+  return `${endpoint}?${params}`;
+}
 
 export function buildWmsUrl(product: RadarProductDef, stationId: string, time?: string): string {
-  const stationLower = stationId.toLowerCase();
-
-  const [workspace, layerName] =
-    product.scope === 'station'
-      ? [`${stationLower}`, `${stationLower}_${product.layerSuffix}`]
-      : ['conus', product.layerSuffix];
-
+  const { endpoint, layerName } = wmsLayer(product, stationId);
   const params = new URLSearchParams({
     SERVICE: 'WMS',
     VERSION: '1.3.0',
@@ -146,5 +153,5 @@ export function buildWmsUrl(product: RadarProductDef, stationId: string, time?: 
   if (time) params.set('TIME', time);
 
   // BBOX token must NOT be URL-encoded — MapLibre replaces it at request time
-  return `${WMS_BASE}/${workspace}/ows?${params.toString()}&BBOX={bbox-epsg-3857}`;
+  return `${endpoint}?${params.toString()}&BBOX={bbox-epsg-3857}`;
 }
